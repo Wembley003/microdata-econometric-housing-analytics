@@ -1,0 +1,6 @@
+region,muestra_viviendas,viviendas_expandidas_nacional,ingreso_medio_ponderado_mxn,tasa_rezago_habitacional_pct,sobrecarga_gasto_vivienda_30pct,peso_medio_expansion,tamano_efectivo_kish
+SUR_SURESTE,20090,8626119,18793.55,29.87,2.15,429.37,13062
+NORTE,30677,9110554,31499.89,16.39,3.22,296.98,18566
+VALLE_DE_MEXICO,15450,12029504,26521.54,16.35,3.68,778.61,7395
+BAJIO,25191,9059217,26457.68,14.51,3.15,359.62,11172
+NACIONAL,91408,38825394,25957.85,18.93,3.11,424.75,40652

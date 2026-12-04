@@ -1,5 +1,33 @@
-"""Bronze layer: synthetic survey microdata generation (ENVI-like)."""
+"""Bronze layer: real ENIGH 2024 microdata loading (INEGI)."""
 
-from .microdata import REGION_PROFILES, REGIONS, simulate_envi_microdata
+from .microdata import (
+    CANONICAL_COLUMNS,
+    ENIGH_BASE_URL,
+    ENIGH_DOWNLOAD_DATE,
+    ENIGH_FILES,
+    ENIGH_SOURCE_URL,
+    ENIGH_YEAR,
+    ENTIDAD_REGION,
+    REGIONS,
+    download_enigh,
+    download_enigh_file,
+    load_enigh_microdata,
+    load_enigh_sample,
+    resolve_enigh_paths,
+)
 
-__all__ = ["REGION_PROFILES", "REGIONS", "simulate_envi_microdata"]
+__all__ = [
+    "CANONICAL_COLUMNS",
+    "ENIGH_BASE_URL",
+    "ENIGH_DOWNLOAD_DATE",
+    "ENIGH_FILES",
+    "ENIGH_SOURCE_URL",
+    "ENIGH_YEAR",
+    "ENTIDAD_REGION",
+    "REGIONS",
+    "download_enigh",
+    "download_enigh_file",
+    "load_enigh_microdata",
+    "load_enigh_sample",
+    "resolve_enigh_paths",
+]

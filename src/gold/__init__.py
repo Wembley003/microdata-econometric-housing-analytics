@@ -1,5 +1,5 @@
 """Gold layer: pipeline orchestration and published results tables."""
 
-from .report import DEFAULT_N_HOUSEHOLDS, DEFAULT_SEED, main, run_pipeline
+from .report import OUTPUT_STEM, main, run_pipeline
 
-__all__ = ["DEFAULT_N_HOUSEHOLDS", "DEFAULT_SEED", "main", "run_pipeline"]
+__all__ = ["OUTPUT_STEM", "main", "run_pipeline"]

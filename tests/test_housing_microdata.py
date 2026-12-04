@@ -1,17 +1,27 @@
-"""Tests de los microdatos (Bronze) y del estimador ponderado (Silver).
+"""Tests del loader ENIGH (Bronze), del estimador ponderado (Silver) y del
+pipeline (Gold).
 
-Nota honesta sobre el test original: que SUR_SURESTE tenga más rezago que
-VALLE_DE_MEXICO es verdadero *por construcción* — las probabilidades están
-cableadas en ``REGION_PROFILES``. Se conserva como test de regresión del
-generador, no como hallazgo: si un día deja de cumplirse, el generador
-cambió, no México.
+Los microdatos ya no se simulan: Bronze carga la ENIGH 2024 real del
+INEGI. Las pruebas de los estimadores usan marcos pequeños construidos
+a mano — ahí sí conviene un juguete, porque lo que se prueba es la
+aritmética, no a México — y las del loader usan la muestra real de
+1,000 hogares incluida en el repo más un fixture ENIGH en miniatura
+con valores exactos conocidos.
 """
+
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
 
-from src.bronze import REGION_PROFILES, simulate_envi_microdata
+from src.bronze import (
+    CANONICAL_COLUMNS,
+    ENTIDAD_REGION,
+    REGIONS,
+    load_enigh_microdata,
+    load_enigh_sample,
+)
 from src.housing_microdata_model import HousingMicrodataAnalytics
 from src.silver import (
     compute_national_indicators,
@@ -22,45 +32,30 @@ from src.silver import (
     weighted_rate,
 )
 
-
-# --- El test original, conservado -------------------------------------------
-
-def test_weighted_expansion_and_deficit_rates():
-    model = HousingMicrodataAnalytics(random_seed=42)
-    df = model.simulate_envi_microdata(1500)
-    summary = model.compute_weighted_regional_indicators(df).set_index("region")
-    assert summary["viviendas_expandidas_nacional"].sum() == df["factor_expansion"].sum()
-    assert summary.loc["SUR_SURESTE", "tasa_rezago_habitacional_pct"] > summary.loc["VALLE_DE_MEXICO", "tasa_rezago_habitacional_pct"]
+REPO_ROOT = Path(__file__).resolve().parents[1]
+RAW_CONCENTRADO = REPO_ROOT / "data" / "raw" / "enigh2024_ns_concentradohogar_csv.zip"
+RAW_VIVIENDAS = REPO_ROOT / "data" / "raw" / "enigh2024_ns_viviendas_csv.zip"
 
 
-# --- Bronze: el generador ---------------------------------------------------
+# --- Bronze: la muestra real incluida en el repo ---------------------------
 
-def test_simulation_shape_and_columns():
-    df = simulate_envi_microdata(2500, random_seed=42)
-    assert len(df) == 2500
-    for col in ("folioviv", "region", "factor_expansion",
-                "ingreso_corriente_mensual", "gasto_vivienda_mensual",
-                "hacinamiento", "materiales_precarios",
-                "rezago_habitacional", "ratio_esfuerzo_vivienda",
-                "sobrecarga_financiera_30pct"):
-        assert col in df.columns
-    assert set(df["region"].unique()) == set(REGION_PROFILES)
+def test_sample_loads_with_canonical_columns():
+    df = load_enigh_sample()
+    assert len(df) == 1000
+    assert list(df.columns) == list(CANONICAL_COLUMNS)
+    assert set(df["region"].unique()) <= set(REGIONS)
+    assert (df["factor_expansion"] > 0).all()
+    assert (df["ingreso_corriente_mensual"] > 0).all()
 
 
-def test_simulation_is_reproducible_with_seed_42():
-    a = simulate_envi_microdata(500, random_seed=42)
-    b = simulate_envi_microdata(500, random_seed=42)
-    pd.testing.assert_frame_equal(a, b)
+def test_region_map_covers_all_32_entidades():
+    assert len(ENTIDAD_REGION) == 32
+    assert set(ENTIDAD_REGION) == {f"{i:02d}" for i in range(1, 33)}
+    assert set(ENTIDAD_REGION.values()) == set(REGIONS)
 
 
-def test_simulation_changes_with_seed():
-    a = simulate_envi_microdata(500, random_seed=42)
-    b = simulate_envi_microdata(500, random_seed=7)
-    assert not a.equals(b)
-
-
-def test_simulation_flags_are_binary_and_consistent():
-    df = simulate_envi_microdata(1000, random_seed=42)
+def test_sample_flags_are_binary_and_consistent():
+    df = load_enigh_sample()
     for col in ("hacinamiento", "materiales_precarios",
                 "rezago_habitacional", "sobrecarga_financiera_30pct"):
         assert set(df[col].unique()) <= {0, 1}
@@ -70,14 +65,106 @@ def test_simulation_flags_are_binary_and_consistent():
     # Sobrecarga = ratio > 0.30, por definición.
     expected_stress = (df["ratio_esfuerzo_vivienda"] > 0.30).astype(int)
     pd.testing.assert_series_equal(df["sobrecarga_financiera_30pct"], expected_stress, check_names=False)
-    # El factor de expansión vive en el rango sorteado.
-    assert df["factor_expansion"].min() >= 120
-    assert df["factor_expansion"].max() <= 949
 
 
-def test_simulation_rejects_nonpositive_n():
-    with pytest.raises(ValueError):
-        simulate_envi_microdata(0)
+# --- Bronze: el loader sobre un fixture ENIGH en miniatura ------------------
+
+def _write_fixture(tmp_path):
+    concentrado = tmp_path / "concentradohogar.csv"
+    concentrado.write_text(
+        "folioviv,foliohog,ubica_geo,factor,ing_cor,vivienda\n"
+        "0100000001,1,01001,100,90000,9000\n"      # BAJIO, sin rezago, ratio 0.10
+        "0900000001,1,09001,200,60000,27000\n"    # VALLE_DE_MEXICO, hacinamiento, ratio 0.45
+        "3100000001,1,31001,400,30000,3000\n"     # SUR_SURESTE, pared precaria, ratio 0.10
+    )
+    viviendas = tmp_path / "viviendas.csv"
+    viviendas.write_text(
+        "folioviv,mat_pared,mat_techos,mat_pisos,cuart_dorm,tot_resid\n"
+        "0100000001,8,10,3,2,3\n"   # tabique/losa/cemento, 3 pers / 2 dorm = 1.5
+        "0900000001,8,10,2,1,3\n"   # tabique/losa/cemento, 3 pers / 1 dorm = 3.0 > 2.5
+        "3100000001,1,10,3,2,2\n"   # pared de desecho, 2 pers / 2 dorm = 1.0
+    )
+    return concentrado, viviendas
+
+
+def test_loader_maps_fixture_to_canonical_schema(tmp_path):
+    concentrado, viviendas = _write_fixture(tmp_path)
+    df = load_enigh_microdata(concentrado, viviendas)
+    assert list(df.columns) == list(CANONICAL_COLUMNS)
+    df = df.set_index("folioviv")
+    # Trimestral → mensual: /3, sin redondeos escondidos.
+    assert df.loc["0100000001", "ingreso_corriente_mensual"] == pytest.approx(30_000.0)
+    assert df.loc["0900000001", "gasto_vivienda_mensual"] == pytest.approx(9_000.0)
+    assert df.loc["0100000001", "region"] == "BAJIO"
+    assert df.loc["0900000001", "region"] == "VALLE_DE_MEXICO"
+    assert df.loc["3100000001", "region"] == "SUR_SURESTE"
+    # Hacinamiento solo donde personas/dormitorio > 2.5.
+    assert df["hacinamiento"].to_dict() == {
+        "0100000001": 0, "0900000001": 1, "3100000001": 0}
+    # Material precario solo donde el código del INEGI es precario.
+    assert df["materiales_precarios"].to_dict() == {
+        "0100000001": 0, "0900000001": 0, "3100000001": 1}
+    # Rezago = OR de ambas carencias; sobrecarga = ratio > 0.30.
+    assert df["rezago_habitacional"].to_dict() == {
+        "0100000001": 0, "0900000001": 1, "3100000001": 1}
+    assert df["sobrecarga_financiera_30pct"].to_dict() == {
+        "0100000001": 0, "0900000001": 1, "3100000001": 0}
+    assert df.loc["0900000001", "factor_expansion"] == 200
+
+
+def test_loader_drops_zero_income_households(tmp_path):
+    concentrado, viviendas = _write_fixture(tmp_path)
+    concentrado.write_text(
+        concentrado.read_text()
+        + "0200000001,1,02001,50,0,1000\n"  # ingreso corriente cero
+    )
+    viviendas.write_text(
+        viviendas.read_text() + "0200000001,8,10,3,2,3\n"
+    )
+    df = load_enigh_microdata(concentrado, viviendas)
+    assert len(df) == 3
+    assert "0200000001" not in set(df["folioviv"])
+    assert df.attrs["n_zero_income_excluded"] == 1
+
+
+def test_loader_rejects_unknown_entidad(tmp_path):
+    concentrado, viviendas = _write_fixture(tmp_path)
+    concentrado.write_text(
+        concentrado.read_text().replace("01001", "99001")
+    )
+    with pytest.raises(ValueError, match="sin región asignada"):
+        load_enigh_microdata(concentrado, viviendas)
+
+
+def test_loader_rejects_duplicate_folioviv_in_viviendas(tmp_path):
+    concentrado, viviendas = _write_fixture(tmp_path)
+    viviendas.write_text(
+        viviendas.read_text() + "0100000001,8,10,3,2,3\n"
+    )
+    with pytest.raises(ValueError, match="duplicado"):
+        load_enigh_microdata(concentrado, viviendas)
+
+
+# --- Bronze: la ENIGH completa (solo si los zips están en data/raw) --------
+
+@pytest.mark.skipif(
+    not (RAW_CONCENTRADO.exists() and RAW_VIVIENDAS.exists()),
+    reason="zips ENIGH no descargados en data/raw/",
+)
+def test_full_enigh_headline_figures():
+    # Cifras verificadas contra los microdatos y contra el boletín del
+    # INEGI (ingreso corriente promedio trimestral publicado: $77,864).
+    df = load_enigh_microdata(RAW_CONCENTRADO, RAW_VIVIENDAS)
+    assert len(df) == 91_408
+    assert df.attrs["n_zero_income_excluded"] == 6
+    assert int(df["factor_expansion"].sum()) == 38_825_394
+    national = compute_national_indicators(df)
+    assert national["ingreso_medio_ponderado_mxn"] == pytest.approx(25_957.85, abs=0.01)
+    assert national["tasa_rezago_habitacional_pct"] == pytest.approx(18.93, abs=0.01)
+    assert national["sobrecarga_gasto_vivienda_30pct"] == pytest.approx(3.11, abs=0.01)
+    regional = compute_weighted_regional_indicators(df).set_index("region")
+    assert regional.loc["SUR_SURESTE", "tasa_rezago_habitacional_pct"] == pytest.approx(29.87, abs=0.01)
+    assert regional.loc["NORTE", "ingreso_medio_ponderado_mxn"] == pytest.approx(31_499.89, abs=0.01)
 
 
 # --- Silver: los estimadores ------------------------------------------------
@@ -131,21 +218,29 @@ def test_kish_effective_size_shrinks_with_unequal_weights():
 
 
 def test_regional_indicators_add_up_to_national():
-    df = simulate_envi_microdata(2500, random_seed=42)
+    df = load_enigh_sample()
     regional = compute_weighted_regional_indicators(df)
     national = compute_national_indicators(df)
     assert regional["viviendas_expandidas_nacional"].sum() == national["viviendas_expandidas_nacional"]
-    assert regional["muestra_viviendas"].sum() == national["muestra_viviendas"] == 2500
+    assert regional["muestra_viviendas"].sum() == national["muestra_viviendas"] == 1000
     # La tasa nacional cae entre el mínimo y el máximo regional.
     assert regional["tasa_rezago_habitacional_pct"].min() <= national["tasa_rezago_habitacional_pct"] <= regional["tasa_rezago_habitacional_pct"].max()
 
 
 def test_regional_indicators_sorted_by_rezago_desc():
-    df = simulate_envi_microdata(2500, random_seed=42)
+    df = load_enigh_sample()
     regional = compute_weighted_regional_indicators(df)
     rates = regional["tasa_rezago_habitacional_pct"].to_numpy()
     assert np.all(rates[:-1] >= rates[1:])
-    assert regional.iloc[0]["region"] == "SUR_SURESTE"
+
+
+def test_weighting_moves_the_answer_on_real_data():
+    # Con la ENIGH real, ponderar sí mueve el ingreso: la muestra
+    # sobre-representa estratos que el diseño corrige con el factor.
+    df = load_enigh_sample()
+    w = df["factor_expansion"].to_numpy(dtype=float)
+    y = df["ingreso_corriente_mensual"].to_numpy(dtype=float)
+    assert weighted_mean(y, w) != pytest.approx(y.mean())
 
 
 # --- Silver: casos borde ----------------------------------------------------
@@ -172,7 +267,7 @@ def test_single_household():
 
 
 def test_empty_dataframe_raises():
-    df = simulate_envi_microdata(10, random_seed=42).iloc[0:0]
+    df = load_enigh_sample().iloc[0:0]
     with pytest.raises(ValueError, match="vacío"):
         compute_weighted_regional_indicators(df)
 
@@ -203,12 +298,21 @@ def test_nonpositive_income_raises():
 
 # --- Gold: el pipeline completo ---------------------------------------------
 
-def test_pipeline_writes_reproducible_csvs(tmp_path):
+def test_pipeline_sample_writes_reproducible_csvs(tmp_path):
     from src.gold import run_pipeline
 
-    results = run_pipeline(n_households=500, random_seed=42, output_dir=tmp_path)
+    results = run_pipeline(sample=True, output_dir=tmp_path)
     assert len(results) == 5  # 4 regiones + NACIONAL
-    assert (tmp_path / "indicadores_regionales_seed42.csv").exists()
-    assert (tmp_path / "microdatos_simulados_seed42.csv").exists()
-    reloaded = pd.read_csv(tmp_path / "indicadores_regionales_seed42.csv")
+    assert (tmp_path / "indicadores_regionales_enigh2024_muestra.csv").exists()
+    assert (tmp_path / "microdatos_enigh2024_muestra.csv").exists()
+    reloaded = pd.read_csv(tmp_path / "indicadores_regionales_enigh2024_muestra.csv")
     pd.testing.assert_frame_equal(reloaded, results)
+
+
+def test_facade_loads_sample_and_runs():
+    model = HousingMicrodataAnalytics()
+    df = model.load_enigh_sample()
+    assert len(df) == 1000
+    results = model.run(sample=True)
+    assert len(results) == 5
+    assert results.iloc[-1]["region"] == "NACIONAL"

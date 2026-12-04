@@ -14,3 +14,8 @@ env/
 *.sqlite3
 
 .DS_Store
+
+# Microdatos ENIGH completos: se descargan del INEGI, no se versionan.
+# Solo la muestra de 1,000 hogares (data/enigh2024_ns_sample.csv) va al repo.
+data/raw/
+output/microdatos_enigh2024.csv
